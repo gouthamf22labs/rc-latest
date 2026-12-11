@@ -1096,3 +1096,21 @@ export const typebotFindSessionSchema: JSONSchema7 = {
   },
   ...isNotEmpty('sessionId', 'action', 'remoteJid'),
 };
+
+export const statusMessageSchema: JSONSchema7 = {
+  $id: ulid(),
+  type: 'object',
+  properties: {
+    type: { type: 'string', enum: ['text', 'image', 'video'] },
+    text: { type: 'string', maxLength: 700 },
+    media: { type: 'string' },
+    caption: { type: 'string', maxLength: 1024 },
+    backgroundColor: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
+    font: { type: 'integer', minimum: 0, maximum: 9 },
+    audience: { type: 'string', enum: ['contacts', 'selected'] },
+    viewers: { type: 'array', items: { type: 'string' }, maxItems: 5000 },
+    deleteKeyId: { type: 'string' },
+    dryRun: { type: 'boolean' },
+  },
+  required: ['type'],
+};

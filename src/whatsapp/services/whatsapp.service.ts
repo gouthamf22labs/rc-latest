@@ -116,6 +116,7 @@ import {
   SendLinkDto,
   SendLocationDto,
   SendMediaDto,
+  SendStatusDto,
   SendPollDto,
   SendQuizDto,
   SendReactionDto,
@@ -1978,6 +1979,12 @@ export class WAStartupService {
               },
             });
             list.push(create);
+          } else if (contact?.name && contact.name !== find.pushName) {
+            // A saved contact renamed on the phone: keep the address-book name current (a WhatsApp
+            // Status to "all my contacts" goes by it).
+            list.push(
+              await this.repository.contact.update({ where: { id: find.id }, data: { pushName: contact.name } }),
+            );
           } else {
             list.push(find);
           }
@@ -5013,6 +5020,87 @@ export class WAStartupService {
    * a handle that the post must cite; Baileys' upload drops it (and uses the chat endpoint).
    * `type` is the upload kind: "image" for photos and stickers.
    */
+  /**
+   * Posts a WhatsApp Status (status@broadcast). WhatsApp's own apps send a status to the poster's
+   * status audience; a linked device has to name every viewer (`statusJidList`), so:
+   *  - audience "contacts": the account's saved contacts (a contact whose name isn't just its
+   *    number), the same people as WhatsApp's default "My contacts";
+   *  - audience "selected": `viewers`, numbers or JIDs.
+   * The account itself is always added, so the status shows under "My status" on the phone.
+   * Text takes a background colour (#RRGGBB) and a font (0-9); a photo or video a caption.
+   */
+  public async sendStatus(data: SendStatusDto) {
+    // How many people would see it, without posting (the scheduler shows "Shown to N contacts").
+    if (data.dryRun) return { viewers: (await this.statusViewers(data)).length - 1 };
+    if (data.deleteKeyId) {
+      const statusJidList = await this.statusViewers(data);
+      const key = { remoteJid: 'status@broadcast', fromMe: true, id: String(data.deleteKeyId) };
+      await this.client.sendMessage('status@broadcast', { delete: key }, { statusJidList, broadcast: true } as any);
+      this.logger.info(`[status] deleted ${key.id}`);
+      return { deleted: key.id };
+    }
+
+    let content: AnyMessageContent;
+    if (data.type === 'text') {
+      const text = (data.text ?? '').trim();
+      if (!text) throw new BadRequestException('A text status needs text');
+      content = { text };
+    } else if (data.type === 'image' || data.type === 'video') {
+      if (!data.media) throw new BadRequestException(`A ${data.type} status needs media`);
+      const media = /^https?:\/\//.test(data.media) ? { url: data.media } : Buffer.from(data.media, 'base64');
+      content = { [data.type]: media, ...(data.caption ? { caption: data.caption } : {}) } as AnyMessageContent;
+    } else {
+      throw new BadRequestException('type must be text, image or video');
+    }
+
+    const statusJidList = await this.statusViewers(data);
+    const m = await this.client.sendMessage('status@broadcast', content, {
+      statusJidList,
+      broadcast: true,
+      ...(data.type === 'text'
+        ? {
+            backgroundColor: /^#[0-9a-f]{6}$/i.test(data.backgroundColor ?? '') ? data.backgroundColor : '#1E6B52',
+            font: Number.isInteger(data.font) && data.font >= 0 && data.font <= 9 ? data.font : 1,
+          }
+        : {}),
+    } as any);
+    this.logger.info(`[status] posted ${data.type} to ${statusJidList.length} viewer(s) keyId=${m?.key?.id}`);
+    return {
+      keyId: m?.key?.id,
+      keyRemoteJid: 'status@broadcast',
+      keyFromMe: true,
+      viewers: statusJidList.length,
+      messageType: Object.keys(m?.message ?? {})[0],
+    };
+  }
+
+  /** Who sees a status: see sendStatus. Always includes the account itself. */
+  private async statusViewers(data: SendStatusDto): Promise<string[]> {
+    const own = jidNormalizedUser(this.instance.ownerJid);
+    const list = new Set<string>();
+    if (data.audience === 'selected' || data.viewers?.length) {
+      for (const v of data.viewers ?? []) {
+        const jid = this.createJid(String(v));
+        if (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) list.add(jid);
+      }
+      if (!list.size) throw new BadRequestException('No viewers: pick at least one person');
+    } else {
+      const contacts = await this.repository.contact.findMany({
+        where: { instanceId: this.instance.id, remoteJid: { endsWith: '@s.whatsapp.net' } },
+        select: { remoteJid: true, pushName: true },
+      });
+      for (const c of contacts) {
+        const name = (c.pushName ?? '').trim();
+        // A saved contact carries its address-book name; an unsaved one its own JID or number.
+        if (!name || name === c.remoteJid || /^[\d+\s()-]+$/.test(name)) continue;
+        list.add(c.remoteJid);
+      }
+      if (!list.size) throw new BadRequestException('No saved contacts to show the status to');
+    }
+    if (own) list.add(own);
+    return [...list];
+  }
+
   private async uploadNewsletterMedia(
     data: Buffer,
     type: 'image' | 'video' | 'document' | 'audio',

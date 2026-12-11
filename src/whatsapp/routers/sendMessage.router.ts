@@ -43,6 +43,7 @@ import {
   locationMessageSchema,
   mediaFileMessageSchema,
   mediaMessageSchema,
+  statusMessageSchema,
   pollMessageSchema,
   quizMessageSchema,
   reactionMessageSchema,
@@ -59,6 +60,7 @@ import {
   SendLinkDto,
   SendLocationDto,
   SendMediaDto,
+  SendStatusDto,
   SendPollDto,
   SendQuizDto,
   SendReactionDto,
@@ -70,7 +72,7 @@ import { BadRequestException } from '../../exceptions';
 import { isEmpty } from 'class-validator';
 import { HttpStatus } from '../../app.module';
 import { SendMessageController } from '../controllers/sendMessage.controller';
-import { routerPath, dataValidateWithDeadline } from '../../validate/router.validate';
+import { routerPath, dataValidate, dataValidateWithDeadline } from '../../validate/router.validate';
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { ROOT_DIR } from '../../config/path.config';
@@ -104,6 +106,16 @@ export function MessageRouter(
         request: req,
         schema: textMessageSchema,
         execute: (instance, data) => sendMessageController.sendText(instance, data),
+      });
+
+      res.status(HttpStatus.CREATED).json(response);
+    })
+    // No 90s deadline: a status to thousands of contacts can take longer (the backend waits 180s).
+    .post(routerPath('sendStatus'), ...guards, async (req, res) => {
+      const response = await dataValidate<SendStatusDto>({
+        request: req,
+        schema: statusMessageSchema,
+        execute: (instance, data) => sendMessageController.sendStatus(instance, data),
       });
 
       res.status(HttpStatus.CREATED).json(response);

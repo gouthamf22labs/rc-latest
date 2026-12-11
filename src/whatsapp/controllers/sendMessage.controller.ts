@@ -46,6 +46,7 @@ import {
   SendLinkDto,
   SendLocationDto,
   SendMediaDto,
+  SendStatusDto,
   SendPollDto,
   SendQuizDto,
   SendReactionDto,
@@ -59,6 +60,10 @@ export class SendMessageController {
 
   public async sendText({ instanceName }: InstanceDto, data: SendTextDto) {
     return await this.waMonitor.waInstances.get(instanceName).textMessage(data);
+  }
+
+  public async sendStatus({ instanceName }: InstanceDto, data: SendStatusDto) {
+    return await this.waMonitor.waInstances.get(instanceName).sendStatus(data);
   }
 
   public async sendMedia({ instanceName }: InstanceDto, data: SendMediaDto) {

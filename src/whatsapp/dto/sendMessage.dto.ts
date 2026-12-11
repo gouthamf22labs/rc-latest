@@ -381,3 +381,23 @@ class EventContent {
 export class SendEventDto extends Metadata {
   eventMessage: EventContent;
 }
+
+/** A WhatsApp Status: see WAStartupService.sendStatus. */
+export class SendStatusDto {
+  type: 'text' | 'image' | 'video';
+  text?: string;
+  /** A URL, or base64 bytes. */
+  media?: string;
+  caption?: string;
+  /** #RRGGBB, for a text status. */
+  backgroundColor?: string;
+  /** 0-9, for a text status. */
+  font?: number;
+  /** "contacts" (default): saved contacts. "selected": `viewers` only. */
+  audience?: 'contacts' | 'selected';
+  viewers?: string[];
+  /** Deletes the status with this key id instead of posting. */
+  deleteKeyId?: string;
+  /** Only counts the viewers (the account itself not counted); posts nothing. */
+  dryRun?: boolean;
+}
