@@ -4433,6 +4433,35 @@ export class WAStartupService {
         });
       }
 
+      // A video goes the same way: Baileys' path below was accepted but the post never showed,
+      // so videos were refused for channels until now (Dec 11).
+      if (mediatype === 'video') {
+        const isURL = typeof media === 'string' && /^https?:\/\//.test(media);
+        const buf = isURL
+          ? Buffer.from((await axios.get(media as string, { responseType: 'arraybuffer', maxContentLength: Infinity, timeout: 60_000 })).data)
+          : (media as Buffer);
+        const info = await probeVideo(buf);
+        const upload = await this.uploadNewsletterMedia(buf, 'video');
+        const message: proto.IMessage = {
+          videoMessage: {
+            url: upload.url,
+            directPath: upload.directPath,
+            fileSha256: upload.fileSha256,
+            fileLength: buf.length,
+            mimetype: 'video/mp4',
+            ...(caption ? { caption } : {}),
+            ...(info.seconds ? { seconds: info.seconds } : {}),
+            ...(info.width && info.height ? { width: info.width, height: info.height } : {}),
+            ...(info.thumbnail ? { jpegThumbnail: info.thumbnail } : {}),
+          },
+        };
+        this.logger.info(`[newsletter-media] posting video to ${jid} (${buf.length} bytes, ${info.seconds ?? '?'}s) via the channel upload`);
+        return await this.sendMessageWithTyping(data.number, message, data?.options, {
+          handle: upload.handle,
+          mediatype: 'video',
+        });
+      }
+
       const content = { [mediatype]: mediaContent, caption, fileName, mimetype, jpegThumbnail, width, height } as any;
       this.logger.info(`[newsletter-media] sending ${mediatype} to ${jid} url=${typeof mediaContent === 'object' && !Buffer.isBuffer(mediaContent) && (mediaContent as any).url ? (mediaContent as any).url : 'buffer'}`);
       const result = await this.sendMessageWithTyping(data.number, content, data?.options);
@@ -7031,4 +7060,54 @@ export class WAStartupService {
       throw new BadRequestException('Unable to leave the group', error.toString());
     }
   }
+}
+
+/**
+ * A video's length, size and a small JPEG still, read with ffmpeg. Whatever can't be read is left
+ * out (the post still goes; WhatsApp just shows no length or preview).
+ */
+async function probeVideo(buf: Buffer): Promise<{ seconds?: number; width?: number; height?: number; thumbnail?: Buffer }> {
+  const { spawn } = await import('child_process');
+  const { writeFile, readFile, unlink } = await import('fs/promises');
+  const { tmpdir } = await import('os');
+  const { join } = await import('path');
+  const tag = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const inPath = join(tmpdir(), `nlv-${tag}.mp4`);
+  const thumbPath = join(tmpdir(), `nlv-${tag}.jpg`);
+  const out: { seconds?: number; width?: number; height?: number; thumbnail?: Buffer } = {};
+  try {
+    await writeFile(inPath, buf);
+    const stderr = await new Promise<string>((resolve) => {
+      let err = '';
+      const ff = spawn('ffmpeg', ['-hide_banner', '-y', '-i', inPath, '-ss', '0.5', '-frames:v', '1', '-vf', 'scale=320:-2', thumbPath]);
+      ff.stderr.on('data', (d) => (err += d.toString()));
+      ff.on('close', () => resolve(err));
+      ff.on('error', () => resolve(err));
+    });
+    const d = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr);
+    if (d) out.seconds = Math.max(1, Math.round(+d[1] * 3600 + +d[2] * 60 + +d[3]));
+    const v = /Video:.*?(\d{2,5})x(\d{2,5})/.exec(stderr);
+    if (v) {
+      // A phone's portrait video is stored landscape with a rotation: report it as it plays.
+      const turned = /rotation of -?(90|270)(\.0+)? degrees/.test(stderr) || /rotate\s*:\s*(90|270)\b/.test(stderr);
+      out.width = +(turned ? v[2] : v[1]);
+      out.height = +(turned ? v[1] : v[2]);
+    }
+    out.thumbnail = await readFile(thumbPath).catch(() => undefined);
+    if (!out.thumbnail) {
+      // Shorter than half a second: no frame there, take the first one.
+      await new Promise<void>((resolve) => {
+        const ff = spawn('ffmpeg', ['-hide_banner', '-y', '-i', inPath, '-frames:v', '1', '-vf', 'scale=320:-2', thumbPath]);
+        ff.on('close', () => resolve());
+        ff.on('error', () => resolve());
+      });
+      out.thumbnail = await readFile(thumbPath).catch(() => undefined);
+    }
+  } catch {
+    /* no ffmpeg or an unreadable file: post without the extras */
+  } finally {
+    await unlink(inPath).catch(() => undefined);
+    await unlink(thumbPath).catch(() => undefined);
+  }
+  return out;
 }
